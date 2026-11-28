@@ -1,4 +1,11 @@
-export type UserRole = 'admin' | 'scorer' | 'viewer';
+export type UserRole =
+  | 'super_admin'
+  | 'team_admin'
+  | 'scorer'
+  | 'coach'
+  | 'player'
+  | 'admin'
+  | 'viewer';
 
 export interface UserPublic {
   id: string;
@@ -14,10 +21,12 @@ export interface Player {
   id: string;
   name: string;
   jerseyNumber: number;
+  age?: number;
   teamId: string;
   role: PlayerRole;
   battingStyle: string;
   bowlingStyle: string;
+  description?: string;
   photoUrl?: string;
   createdAt: string;
 }
@@ -62,6 +71,7 @@ export type WicketType =
 
 export interface Delivery {
   id: string;
+  clientMutationId?: string;
   inningsNumber: 1 | 2;
   overNumber: number;
   ballInOver: number;
@@ -75,6 +85,7 @@ export interface Delivery {
   wicketType?: WicketType;
   dismissedPlayerId?: string;
   fielderId?: string;
+  commentary?: string;
   timestamp: string;
 }
 
@@ -91,10 +102,12 @@ export interface InningsState {
 }
 
 export type MatchStatus = 'scheduled' | 'live' | 'completed';
+export type KnockoutStage = 'group' | 'semi_final' | 'final';
 
 export interface Match {
   id: string;
   tournamentId?: string;
+  stage?: KnockoutStage;
   title: string;
   format: MatchFormat;
   oversLimit: number;

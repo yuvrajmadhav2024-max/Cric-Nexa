@@ -1,29 +1,71 @@
 import { useState } from 'react';
-import { Award, Calendar, Trophy } from 'lucide-react';
-import type { PublicAppState } from '../shared/types.ts';
+import { Award, Calendar, CalendarPlus, Trophy } from 'lucide-react';
+import type { PublicAppState, UserPublic } from '../shared/types.ts';
 import {
   computeAllPlayerCareers,
   computeTournamentStandings,
 } from '../shared/cricketEngine.ts';
+import { apiRequest } from '../lib/api.ts';
 
 interface TournamentsViewProps {
   state: PublicAppState;
+  currentUser: UserPublic | null;
+  onStateChanged: () => Promise<void>;
   onOpenMatch: (matchId: string) => void;
   onOpenPlayer: (playerId: string) => void;
 }
 
+const STAGE_LABEL: Record<string, string> = {
+  group: 'Group',
+  semi_final: 'Semi-Final',
+  final: 'Final',
+};
+
 export function TournamentsView({
   state,
+  currentUser,
+  onStateChanged,
   onOpenMatch,
   onOpenPlayer,
 }: TournamentsViewProps) {
   const [selectedId, setSelectedId] = useState<string>(
     state.tournaments[0]?.id ?? '',
   );
+  const [generating, setGenerating] = useState(false);
+  const [fixtureNotice, setFixtureNotice] = useState<string | null>(null);
 
   const selected =
     state.tournaments.find((t) => t.id === selectedId) ?? state.tournaments[0];
   const teamsMap = new Map(state.teams.map((t) => [t.id, t]));
+
+  const canManageFixtures =
+    currentUser?.role === 'super_admin' ||
+    currentUser?.role === 'team_admin' ||
+    currentUser?.role === 'admin';
+
+  const handleGenerateFixtures = async () => {
+    if (!selected) return;
+    setGenerating(true);
+    setFixtureNotice(null);
+    try {
+      const res = await apiRequest<{ createdCount: number }>(
+        `/api/tournaments/${selected.id}/fixtures`,
+        { method: 'POST' },
+      );
+      await onStateChanged();
+      setFixtureNotice(
+        res.createdCount > 0
+          ? `Generated ${res.createdCount} round-robin fixture${res.createdCount === 1 ? '' : 's'}.`
+          : 'All round-robin pairings already exist.',
+      );
+    } catch (err) {
+      setFixtureNotice(
+        err instanceof Error ? err.message : 'Unable to generate fixtures.',
+      );
+    } finally {
+      setGenerating(false);
+    }
+  };
 
   const standings = selected
     ? computeTournamentStandings(selected, state.players, state.matches)
@@ -60,7 +102,10 @@ export function TournamentsView({
             <button
               key={tr.id}
               type="button"
-              onClick={() => setSelectedId(tr.id)}
+              onClick={() => {
+                setSelectedId(tr.id);
+                setFixtureNotice(null);
+              }}
               className={`rounded-2xl border px-4 py-3 text-left transition-colors ${
                 active
                   ? 'border-emerald-500/50 bg-[#10192B]'
@@ -80,7 +125,7 @@ export function TournamentsView({
 
       {!selected ? (
         <div className="rounded-2xl border border-white/[0.07] bg-[#0B1220] p-10 text-center text-sm text-slate-400">
-          No tournaments created yet. Create one in the Admin Panel.
+          No tournaments created yet. Create one in the Admin Console.
         </div>
       ) : (
         <div className="space-y-6">
@@ -102,20 +147,38 @@ export function TournamentsView({
                 )}
               </div>
 
-              {selected.championTeamId && (
-                <div className="flex items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3">
-                  <Trophy className="h-5 w-5 text-amber-400" />
-                  <div>
-                    <div className="text-[11px] text-amber-300/80">
-                      Tournament Champion
-                    </div>
-                    <div className="font-display text-sm font-bold text-white">
-                      {teamsMap.get(selected.championTeamId)?.name ?? 'Champion'}
+              <div className="flex flex-wrap items-center gap-3">
+                {canManageFixtures && selected.teamIds.length >= 2 && (
+                  <button
+                    type="button"
+                    disabled={generating}
+                    onClick={handleGenerateFixtures}
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+                  >
+                    <CalendarPlus className="h-4 w-4" />
+                    {generating ? 'Generating...' : 'Generate Round-Robin Fixtures'}
+                  </button>
+                )}
+
+                {selected.championTeamId && (
+                  <div className="flex items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3">
+                    <Trophy className="h-5 w-5 text-amber-400" />
+                    <div>
+                      <div className="text-[11px] text-amber-300/80">
+                        Tournament Champion
+                      </div>
+                      <div className="font-display text-sm font-bold text-white">
+                        {teamsMap.get(selected.championTeamId)?.name ?? 'Champion'}
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
+
+            {fixtureNotice && (
+              <p className="mt-3 text-xs text-emerald-400">{fixtureNotice}</p>
+            )}
           </div>
 
           {/* Points Table + Fixtures */}
@@ -196,7 +259,8 @@ export function TournamentsView({
                           {m.title}
                         </div>
                         <div className="text-[11px] text-slate-400 truncate">
-                          {m.date} · {m.resultSummary || m.status.toUpperCase()}
+                          {STAGE_LABEL[m.stage ?? 'group'] ?? 'Group'} · {m.date} ·{' '}
+                          {m.resultSummary || m.status.toUpperCase()}
                         </div>
                       </div>
                       <span className="font-mono text-[11px] text-emerald-400 shrink-0">

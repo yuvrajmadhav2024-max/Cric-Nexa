@@ -1,4 +1,4 @@
-import { ArrowUpRight, Award, Play, Trophy } from 'lucide-react';
+import { ArrowUpRight, Award, CalendarClock, Play, Trophy } from 'lucide-react';
 import type { PublicAppState } from '../shared/types.ts';
 import {
   computeAllPlayerCareers,
@@ -30,6 +30,7 @@ export function DashboardView({
   const completedOrLiveMatches = matches.filter(
     (m) => m.status === 'completed' || m.status === 'live',
   );
+  const scheduledMatches = matches.filter((m) => m.status === 'scheduled');
   const liveMatch = matches.find((m) => m.status === 'live');
 
   let totalRuns = 0;
@@ -63,8 +64,11 @@ export function DashboardView({
       : '0.00';
 
   const completedMatches = matches.filter((m) => m.status === 'completed');
-  const decisiveCount = completedMatches.filter((m) => Boolean(m.winnerTeamId)).length;
-  const tiedCount = completedMatches.length - decisiveCount;
+  const totalWins = completedMatches.filter((m) => Boolean(m.winnerTeamId)).length;
+  const winPct =
+    completedMatches.length > 0
+      ? ((totalWins / completedMatches.length) * 100).toFixed(0)
+      : '0';
 
   const rankedPlayers = [...players]
     .map((p) => ({ player: p, stats: careers.get(p.id)! }))
@@ -112,10 +116,8 @@ export function DashboardView({
           <div className="lg:col-span-7 space-y-3">
             <p className="text-xs font-medium text-emerald-400">
               {liveMatch
-                ? `Live Match · ${liveMatch.venue}`
-                : activeTournament
-                  ? `${activeTournament.name} · ${activeTournament.season}`
-                  : 'Club Performance Center'}
+                ? `CRICNEXA Live · ${liveMatch.venue}`
+                : 'CRICNEXA · Every Run. Every Wicket. Every Record.'}
             </p>
             <h2
               className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white"
@@ -125,7 +127,7 @@ export function DashboardView({
             </h2>
             <p className="max-w-xl text-sm text-slate-300 leading-relaxed">
               {liveMatch
-                ? 'Ball-by-ball telemetry active. Live batting strike rates, bowler economies, and partnership momentum update automatically.'
+                ? 'Ball-by-ball commentary, live batting strike rates, bowler economies, and partnership momentum update automatically.'
                 : 'Real-time match scoring, automatic batting and bowling career records, net run rate tables, and downloadable season reports.'}
             </p>
             <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -135,7 +137,7 @@ export function DashboardView({
                 className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 transition-colors whitespace-nowrap"
               >
                 <Play className="h-3.5 w-3.5 fill-current" />
-                {liveMatch ? 'Open Live Scorer' : 'Start New Match'}
+                {liveMatch ? 'Open Live Score' : 'Start New Match'}
               </button>
               <button
                 type="button"
@@ -189,37 +191,42 @@ export function DashboardView({
       </div>
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">
         {[
           {
-            label: 'Matches Played',
+            label: 'Total Matches',
             value: String(completedOrLiveMatches.length),
-            sub: `${decisiveCount}W · ${tiedCount}T decided`,
+            sub: `${scheduledMatches.length} upcoming`,
           },
           {
             label: 'Total Runs',
             value: totalRuns.toLocaleString(),
-            sub: `${totalBallsFaced} legal/faced balls`,
+            sub: `${totalBallsFaced} balls`,
           },
           {
             label: 'Total Wickets',
             value: String(totalWickets),
-            sub: `${(totalLegalBallsBowled / 6).toFixed(1)} overs bowled`,
+            sub: `${(totalLegalBallsBowled / 6).toFixed(1)} ov`,
           },
           {
             label: 'Batting Avg',
             value: overallBatAvg,
-            sub: 'Runs per dismissal',
+            sub: 'Runs / dismissal',
           },
           {
             label: 'Strike Rate',
             value: overallSr,
-            sub: 'Runs per 100 balls',
+            sub: 'Runs / 100 balls',
           },
           {
-            label: 'Bowling Economy',
+            label: 'Bowling Econ',
             value: overallEcon,
-            sub: 'Runs conceded / over',
+            sub: 'Runs / over',
+          },
+          {
+            label: 'Total Wins',
+            value: `${totalWins} (${winPct}%)`,
+            sub: `${completedMatches.length} decisive`,
           },
         ].map((kpi) => (
           <div
@@ -227,7 +234,7 @@ export function DashboardView({
             className="rounded-2xl border border-white/[0.07] bg-[#0B1220] p-4"
           >
             <div className="text-xs text-slate-400">{kpi.label}</div>
-            <div className="mt-1.5 font-mono text-2xl font-bold text-white tabular-nums">
+            <div className="mt-1.5 font-mono text-xl font-bold text-white tabular-nums">
               {kpi.value}
             </div>
             <div className="mt-1 text-[11px] text-slate-500 truncate">{kpi.sub}</div>
@@ -235,7 +242,7 @@ export function DashboardView({
         ))}
       </div>
 
-      {/* Main Analytics + Top Player of Season */}
+      {/* Main Analytics + Top Player */}
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="lg:col-span-8 rounded-2xl border border-white/[0.07] bg-[#0B1220] p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
@@ -266,12 +273,11 @@ export function DashboardView({
           />
         </div>
 
-        {/* Top Player of the Season */}
         <div className="lg:col-span-4 rounded-2xl border border-white/[0.07] bg-[#0B1220] p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between">
               <h3 className="font-display text-base font-semibold text-white">
-                Top Player of the Season
+                Top Performing Player
               </h3>
               <Trophy className="h-4 w-4 text-amber-400" />
             </div>
@@ -340,13 +346,12 @@ export function DashboardView({
         </div>
       </div>
 
-      {/* Rankings + Recent Matches + Team Win/Loss */}
+      {/* Rankings, Recent Matches, Upcoming & Tournament Updates */}
       <div className="grid gap-6 lg:grid-cols-12">
-        {/* Player Performance Rankings */}
         <div className="lg:col-span-6 rounded-2xl border border-white/[0.07] bg-[#0B1220] p-5">
           <div className="flex items-center justify-between mb-3">
             <h3 className="font-display text-base font-semibold text-white">
-              Player Performance Rankings
+              Latest Player Performance
             </h3>
             <button
               type="button"
@@ -395,19 +400,18 @@ export function DashboardView({
           </div>
         </div>
 
-        {/* Recent Match Results & Win/Loss Record */}
         <div className="lg:col-span-6 space-y-6">
           <div className="rounded-2xl border border-white/[0.07] bg-[#0B1220] p-5">
             <div className="flex items-center justify-between mb-3">
               <h3 className="font-display text-base font-semibold text-white">
-                Recent Match Results
+                Recent Match Results & Upcoming
               </h3>
               <button
                 type="button"
                 onClick={() => onNavigate('matches')}
                 className="text-xs font-medium text-emerald-400 hover:text-emerald-300"
               >
-                Match History
+                All Matches
               </button>
             </div>
             <div className="divide-y divide-white/[0.05]">
@@ -416,7 +420,7 @@ export function DashboardView({
                   key={m.id}
                   type="button"
                   onClick={() => onOpenMatch(m.id)}
-                  className="flex w-full items-center justify-between gap-3 py-3 text-left hover:bg-white/[0.02] px-1 rounded-lg transition-colors"
+                  className="flex w-full items-center justify-between gap-3 py-2.5 text-left hover:bg-white/[0.02] px-1 rounded-lg transition-colors"
                 >
                   <div className="min-w-0">
                     <div className="text-sm font-medium text-white truncate">
@@ -427,7 +431,7 @@ export function DashboardView({
                       <span className={m.status === 'live' ? 'text-emerald-400 font-medium' : ''}>
                         {m.status === 'live'
                           ? 'Live Now'
-                          : m.resultSummary || 'Scheduled'}
+                          : m.resultSummary || 'Scheduled Fixture'}
                       </span>
                     </div>
                   </div>
@@ -437,12 +441,23 @@ export function DashboardView({
             </div>
           </div>
 
-          <div className="rounded-2xl border border-white/[0.07] bg-[#0B1220] p-5">
-            <div className="flex items-center justify-between mb-3">
+          <div className="rounded-2xl border border-white/[0.07] bg-[#0B1220] p-5 space-y-3">
+            <div className="flex items-center justify-between">
               <h3 className="font-display text-base font-semibold text-white">
-                Club Win / Loss Record
+                Tournament Updates & Club Win %
               </h3>
-              <Award className="h-4 w-4 text-emerald-400" />
+              {activeTournament ? (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('tournaments')}
+                  className="inline-flex items-center gap-1 text-xs text-emerald-400 hover:text-emerald-300"
+                >
+                  <CalendarClock className="h-3.5 w-3.5" />
+                  {activeTournament.name}
+                </button>
+              ) : (
+                <Award className="h-4 w-4 text-emerald-400" />
+              )}
             </div>
             <div className="space-y-2.5">
               {teams.map((t) => {

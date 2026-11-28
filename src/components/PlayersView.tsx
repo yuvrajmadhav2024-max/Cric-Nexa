@@ -73,6 +73,7 @@ export function PlayersView({
                 <div className="text-xs font-medium text-emerald-400">
                   #{selectedPlayer.jerseyNumber} · {selectedPlayer.role} ·{' '}
                   {team?.name ?? 'Free Agent'}
+                  {selectedPlayer.age ? ` · Age ${selectedPlayer.age}` : ''}
                 </div>
                 <h2 className="mt-1 font-display text-2xl sm:text-3xl font-bold text-white">
                   {selectedPlayer.name}
@@ -80,6 +81,11 @@ export function PlayersView({
                 <p className="mt-1 text-xs text-slate-400">
                   {selectedPlayer.battingStyle} · {selectedPlayer.bowlingStyle}
                 </p>
+                {selectedPlayer.description && (
+                  <p className="mt-1.5 text-xs text-slate-300 max-w-xl">
+                    {selectedPlayer.description}
+                  </p>
+                )}
               </div>
             </div>
 

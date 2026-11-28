@@ -13,6 +13,7 @@ import type {
   Delivery,
   ExtraType,
   InningsState,
+  KnockoutStage,
   Match,
   MatchFormat,
   Player,
@@ -36,10 +37,19 @@ import {
 } from './server/auth.ts';
 import { getPublicState, loadDatabase, saveDatabase } from './server/store.ts';
 
+const VALID_ROLES: UserRole[] = [
+  'super_admin',
+  'team_admin',
+  'scorer',
+  'coach',
+  'player',
+  'admin',
+  'viewer',
+];
+
 const app = express();
 app.use(express.json({ limit: '2mb' }));
 
-// Real-time Server-Sent Events subscribers
 const sseClients = new Set<Response>();
 
 function broadcastStateChange(reason: string, matchId?: string): void {
@@ -88,7 +98,6 @@ app.get('/api/state', (_req: Request, res: Response) => {
   res.json(getPublicState());
 });
 
-// First-run admin bootstrap (only when ADMIN_PASSCODE is unset and no admin exists yet)
 app.post('/api/auth/bootstrap', (req: Request, res: Response) => {
   if (hasEnvAdminPasscode()) {
     res.status(403).json({
@@ -98,10 +107,12 @@ app.post('/api/auth/bootstrap', (req: Request, res: Response) => {
   }
 
   const db = loadDatabase();
-  const alreadyHasAdmin = db.users.some((u) => u.role === 'admin');
+  const alreadyHasAdmin = db.users.some(
+    (u) => u.role === 'admin' || u.role === 'super_admin',
+  );
   if (alreadyHasAdmin) {
     res.status(409).json({
-      error: 'Primary administrator has already been claimed. Please sign in.',
+      error: 'Super Admin has already been claimed. Please sign in.',
     });
     return;
   }
@@ -122,7 +133,7 @@ app.post('/api/auth/bootstrap', (req: Request, res: Response) => {
     id: `usr_${crypto.randomBytes(6).toString('hex')}`,
     name,
     email,
-    role: 'admin',
+    role: 'super_admin',
     salt,
     passwordHash,
     createdAt: new Date().toISOString(),
@@ -154,13 +165,12 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
     return;
   }
 
-  // Check server-configured ADMIN_PASSCODE first if provided
   if (hasEnvAdminPasscode() && verifyEnvAdminPasscode(password)) {
     const adminIdentity = {
       id: 'usr_env_admin',
-      name: 'League Administrator',
-      email: email || 'admin@cricketpro.local',
-      role: 'admin' as UserRole,
+      name: 'Super Administrator',
+      email: email || 'admin@cricnexa.local',
+      role: 'super_admin' as UserRole,
       createdAt: new Date().toISOString(),
     };
     const token = signToken(adminIdentity);
@@ -192,11 +202,10 @@ app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res: Response) 
   res.json({ user: req.authUser });
 });
 
-// Admin User Management
 app.get(
   '/api/admin/users',
   requireAuth,
-  requireRoles(['admin']),
+  requireRoles(['super_admin', 'team_admin']),
   (_req: AuthenticatedRequest, res: Response) => {
     const db = loadDatabase();
     res.json({
@@ -214,15 +223,12 @@ app.get(
 app.post(
   '/api/admin/users',
   requireAuth,
-  requireRoles(['admin']),
+  requireRoles(['super_admin']),
   (req: AuthenticatedRequest, res: Response) => {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    const role: UserRole =
-      req.body?.role === 'admin' || req.body?.role === 'scorer' || req.body?.role === 'viewer'
-        ? req.body.role
-        : 'scorer';
+    const role: UserRole = VALID_ROLES.includes(req.body?.role) ? req.body.role : 'scorer';
 
     if (name.length < 2 || !email.includes('@') || password.length < 6) {
       res.status(400).json({ error: 'Valid name, email, and 6+ char password are required.' });
@@ -262,7 +268,7 @@ app.post(
 app.patch(
   '/api/admin/users/:id',
   requireAuth,
-  requireRoles(['admin']),
+  requireRoles(['super_admin']),
   (req: AuthenticatedRequest, res: Response) => {
     const db = loadDatabase();
     const target = db.users.find((u) => u.id === req.params.id);
@@ -270,9 +276,8 @@ app.patch(
       res.status(404).json({ error: 'User not found.' });
       return;
     }
-    const nextRole = req.body?.role;
-    if (nextRole === 'admin' || nextRole === 'scorer' || nextRole === 'viewer') {
-      target.role = nextRole;
+    if (VALID_ROLES.includes(req.body?.role)) {
+      target.role = req.body.role;
     }
     if (typeof req.body?.name === 'string' && req.body.name.trim().length >= 2) {
       target.name = req.body.name.trim();
@@ -293,7 +298,7 @@ app.patch(
 app.delete(
   '/api/admin/users/:id',
   requireAuth,
-  requireRoles(['admin']),
+  requireRoles(['super_admin']),
   (req: AuthenticatedRequest, res: Response) => {
     const db = loadDatabase();
     const idx = db.users.findIndex((u) => u.id === req.params.id);
@@ -311,14 +316,15 @@ app.delete(
   },
 );
 
-// Players CRUD (Admin only)
+// Players CRUD
 app.post(
   '/api/players',
   requireAuth,
-  requireRoles(['admin']),
+  requireRoles(['super_admin', 'team_admin', 'coach']),
   (req: AuthenticatedRequest, res: Response) => {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const jerseyNumber = Number(req.body?.jerseyNumber);
+    const age = req.body?.age !== undefined && req.body?.age !== '' ? Number(req.body.age) : undefined;
     const teamId = typeof req.body?.teamId === 'string' ? req.body.teamId.trim() : '';
     const role: PlayerRole = ['Batsman', 'Bowler', 'All-rounder', 'Wicketkeeper'].includes(
       req.body?.role,
@@ -333,6 +339,8 @@ app.post(
       typeof req.body?.bowlingStyle === 'string' && req.body.bowlingStyle.trim()
         ? req.body.bowlingStyle.trim()
         : 'Right-arm medium';
+    const description =
+      typeof req.body?.description === 'string' ? req.body.description.trim() : undefined;
 
     if (!name || !Number.isFinite(jerseyNumber) || jerseyNumber < 0 || jerseyNumber > 999 || !teamId) {
       res.status(400).json({ error: 'Valid player name, jersey number, and team are required.' });
@@ -350,10 +358,12 @@ app.post(
       id: `pl_${crypto.randomBytes(5).toString('hex')}`,
       name,
       jerseyNumber: Math.trunc(jerseyNumber),
+      age: age !== undefined && Number.isFinite(age) ? Math.trunc(age) : undefined,
       teamId,
       role,
       battingStyle,
       bowlingStyle,
+      description,
       createdAt: new Date().toISOString(),
     };
 
@@ -371,7 +381,7 @@ app.post(
 app.patch(
   '/api/players/:id',
   requireAuth,
-  requireRoles(['admin']),
+  requireRoles(['super_admin', 'team_admin', 'coach']),
   (req: AuthenticatedRequest, res: Response) => {
     const db = loadDatabase();
     const player = db.players.find((p) => p.id === req.params.id);
@@ -387,11 +397,16 @@ app.patch(
       const num = Number(req.body.jerseyNumber);
       if (Number.isFinite(num) && num >= 0 && num <= 999) player.jerseyNumber = Math.trunc(num);
     }
+    if (req.body?.age !== undefined) {
+      const a = Number(req.body.age);
+      player.age = Number.isFinite(a) && a > 5 && a < 80 ? Math.trunc(a) : undefined;
+    }
     if (['Batsman', 'Bowler', 'All-rounder', 'Wicketkeeper'].includes(req.body?.role)) {
       player.role = req.body.role;
     }
     if (typeof req.body?.battingStyle === 'string') player.battingStyle = req.body.battingStyle.trim();
     if (typeof req.body?.bowlingStyle === 'string') player.bowlingStyle = req.body.bowlingStyle.trim();
+    if (typeof req.body?.description === 'string') player.description = req.body.description.trim();
 
     if (typeof req.body?.teamId === 'string' && req.body.teamId !== player.teamId) {
       const oldTeam = db.teams.find((t) => t.id === player.teamId);
@@ -415,7 +430,7 @@ app.patch(
 app.delete(
   '/api/players/:id',
   requireAuth,
-  requireRoles(['admin']),
+  requireRoles(['super_admin', 'team_admin']),
   (req: AuthenticatedRequest, res: Response) => {
     const db = loadDatabase();
     const idx = db.players.findIndex((p) => p.id === req.params.id);
@@ -436,11 +451,11 @@ app.delete(
   },
 );
 
-// Teams CRUD (Admin only)
+// Teams CRUD
 app.post(
   '/api/teams',
   requireAuth,
-  requireRoles(['admin']),
+  requireRoles(['super_admin', 'team_admin']),
   (req: AuthenticatedRequest, res: Response) => {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const shortName = typeof req.body?.shortName === 'string' ? req.body.shortName.trim().toUpperCase().slice(0, 5) : '';
@@ -473,7 +488,7 @@ app.post(
 app.patch(
   '/api/teams/:id',
   requireAuth,
-  requireRoles(['admin']),
+  requireRoles(['super_admin', 'team_admin', 'coach']),
   (req: AuthenticatedRequest, res: Response) => {
     const db = loadDatabase();
     const team = db.teams.find((t) => t.id === req.params.id);
@@ -502,7 +517,7 @@ app.patch(
 app.delete(
   '/api/teams/:id',
   requireAuth,
-  requireRoles(['admin']),
+  requireRoles(['super_admin']),
   (req: AuthenticatedRequest, res: Response) => {
     const db = loadDatabase();
     const idx = db.teams.findIndex((t) => t.id === req.params.id);
@@ -521,11 +536,11 @@ app.delete(
   },
 );
 
-// Tournaments CRUD (Admin only)
+// Tournaments CRUD & Fixtures Generator
 app.post(
   '/api/tournaments',
   requireAuth,
-  requireRoles(['admin']),
+  requireRoles(['super_admin', 'team_admin']),
   (req: AuthenticatedRequest, res: Response) => {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const season = typeof req.body?.season === 'string' ? req.body.season.trim() : '2026 Season';
@@ -564,10 +579,76 @@ app.post(
   },
 );
 
+app.post(
+  '/api/tournaments/:id/fixtures',
+  requireAuth,
+  requireRoles(['super_admin', 'team_admin']),
+  (req: AuthenticatedRequest, res: Response) => {
+    const db = loadDatabase();
+    const tour = db.tournaments.find((t) => t.id === req.params.id);
+    if (!tour) {
+      res.status(404).json({ error: 'Tournament not found.' });
+      return;
+    }
+    if (tour.teamIds.length < 2) {
+      res.status(400).json({ error: 'At least 2 teams are required to generate fixtures.' });
+      return;
+    }
+
+    const teamsMap = new Map(db.teams.map((t) => [t.id, t]));
+    const existingPairs = new Set(
+      db.matches
+        .filter((m) => m.tournamentId === tour.id)
+        .map((m) => [m.teamAId, m.teamBId].sort().join(':')),
+    );
+
+    const created: Match[] = [];
+    const overs = tour.format === 'T10' ? 10 : tour.format === 'ODI' ? 50 : 20;
+    let dayOffset = 1;
+
+    for (let i = 0; i < tour.teamIds.length; i++) {
+      for (let j = i + 1; j < tour.teamIds.length; j++) {
+        const aId = tour.teamIds[i];
+        const bId = tour.teamIds[j];
+        const key = [aId, bId].sort().join(':');
+        if (existingPairs.has(key)) continue;
+
+        const aName = teamsMap.get(aId)?.name ?? 'Team A';
+        const bName = teamsMap.get(bId)?.name ?? 'Team B';
+        const dt = new Date(Date.now() + dayOffset * 86400000).toISOString().slice(0, 10);
+        dayOffset += 2;
+
+        const match: Match = {
+          id: `match_${crypto.randomBytes(5).toString('hex')}`,
+          tournamentId: tour.id,
+          stage: 'group',
+          title: `${aName} vs ${bName}`,
+          format: tour.format,
+          oversLimit: overs,
+          date: dt,
+          venue: teamsMap.get(aId)?.city ? `${teamsMap.get(aId)?.city} Ground` : 'Main Stadium',
+          teamAId: aId,
+          teamBId: bId,
+          status: 'scheduled',
+          currentInnings: 1,
+          innings: [],
+          highlights: [],
+        };
+        db.matches.push(match);
+        created.push(match);
+      }
+    }
+
+    saveDatabase(db);
+    broadcastStateChange('fixtures_generated');
+    res.status(201).json({ createdCount: created.length, matches: created });
+  },
+);
+
 app.patch(
   '/api/tournaments/:id',
   requireAuth,
-  requireRoles(['admin']),
+  requireRoles(['super_admin', 'team_admin']),
   (req: AuthenticatedRequest, res: Response) => {
     const db = loadDatabase();
     const tour = db.tournaments.find((t) => t.id === req.params.id);
@@ -591,7 +672,7 @@ app.patch(
 app.delete(
   '/api/tournaments/:id',
   requireAuth,
-  requireRoles(['admin']),
+  requireRoles(['super_admin']),
   (req: AuthenticatedRequest, res: Response) => {
     const db = loadDatabase();
     const idx = db.tournaments.findIndex((t) => t.id === req.params.id);
@@ -606,11 +687,11 @@ app.delete(
   },
 );
 
-// Matches & Live Scoring (Admin & Scorer)
+// Matches & Live Scoring
 app.post(
   '/api/matches',
   requireAuth,
-  requireRoles(['admin', 'scorer']),
+  requireRoles(['super_admin', 'team_admin', 'scorer']),
   (req: AuthenticatedRequest, res: Response) => {
     const teamAId = typeof req.body?.teamAId === 'string' ? req.body.teamAId : '';
     const teamBId = typeof req.body?.teamBId === 'string' ? req.body.teamBId : '';
@@ -618,6 +699,9 @@ app.post(
     const format: MatchFormat = ['T20', 'ODI', 'T10', 'Custom'].includes(req.body?.format)
       ? req.body.format
       : 'T20';
+    const stage: KnockoutStage = ['group', 'semi_final', 'final'].includes(req.body?.stage)
+      ? req.body.stage
+      : 'group';
     const venue = typeof req.body?.venue === 'string' && req.body.venue.trim() ? req.body.venue.trim() : 'Central Cricket Ground';
     const date = typeof req.body?.date === 'string' ? req.body.date : new Date().toISOString().slice(0, 10);
     const tournamentId = typeof req.body?.tournamentId === 'string' && req.body.tournamentId ? req.body.tournamentId : undefined;
@@ -673,6 +757,7 @@ app.post(
     const match: Match = {
       id: `match_${crypto.randomBytes(5).toString('hex')}`,
       tournamentId,
+      stage,
       title: typeof req.body?.title === 'string' && req.body.title.trim() ? req.body.title.trim() : `${teamA.name} vs ${teamB.name}`,
       format,
       oversLimit,
@@ -698,7 +783,7 @@ app.post(
 app.patch(
   '/api/matches/:id',
   requireAuth,
-  requireRoles(['admin', 'scorer']),
+  requireRoles(['super_admin', 'team_admin', 'scorer']),
   (req: AuthenticatedRequest, res: Response) => {
     const db = loadDatabase();
     const match = db.matches.find((m) => m.id === req.params.id);
@@ -710,13 +795,13 @@ app.patch(
     if (typeof req.body?.title === 'string' && req.body.title.trim()) match.title = req.body.title.trim();
     if (typeof req.body?.venue === 'string' && req.body.venue.trim()) match.venue = req.body.venue.trim();
     if (typeof req.body?.date === 'string') match.date = req.body.date;
+    if (['group', 'semi_final', 'final'].includes(req.body?.stage)) match.stage = req.body.stage;
     if (req.body?.playerOfMatchId !== undefined) match.playerOfMatchId = req.body.playerOfMatchId || undefined;
     if (typeof req.body?.resultSummary === 'string') match.resultSummary = req.body.resultSummary.trim();
     if (req.body?.winnerTeamId !== undefined) match.winnerTeamId = req.body.winnerTeamId || undefined;
     if (['scheduled', 'live', 'completed'].includes(req.body?.status)) match.status = req.body.status;
     if (Array.isArray(req.body?.highlights)) match.highlights = req.body.highlights;
 
-    // Start a scheduled match if transitioning to live with empty innings
     if (match.status === 'live' && match.innings.length === 0) {
       const teamA = db.teams.find((t) => t.id === match.teamAId);
       const teamB = db.teams.find((t) => t.id === match.teamBId);
@@ -748,7 +833,7 @@ app.patch(
 app.delete(
   '/api/matches/:id',
   requireAuth,
-  requireRoles(['admin']),
+  requireRoles(['super_admin', 'team_admin']),
   (req: AuthenticatedRequest, res: Response) => {
     const db = loadDatabase();
     const idx = db.matches.findIndex((m) => m.id === req.params.id);
@@ -763,11 +848,11 @@ app.delete(
   },
 );
 
-// Record ball-by-ball delivery
+// Record ball-by-ball delivery (with idempotency key for offline sync deduplication)
 app.post(
   '/api/matches/:id/deliveries',
   requireAuth,
-  requireRoles(['admin', 'scorer']),
+  requireRoles(['super_admin', 'team_admin', 'scorer']),
   (req: AuthenticatedRequest, res: Response) => {
     const db = loadDatabase();
     const match = db.matches.find((m) => m.id === req.params.id);
@@ -775,6 +860,24 @@ app.post(
       res.status(404).json({ error: 'Match not found.' });
       return;
     }
+
+    const clientMutationId =
+      typeof req.body?.clientMutationId === 'string' && req.body.clientMutationId.trim()
+        ? req.body.clientMutationId.trim()
+        : undefined;
+
+    if (clientMutationId) {
+      for (const existingInn of match.innings) {
+        const duplicate = existingInn.deliveries.find(
+          (d) => d.clientMutationId === clientMutationId,
+        );
+        if (duplicate) {
+          res.status(200).json({ match, delivery: duplicate, deduplicated: true });
+          return;
+        }
+      }
+    }
+
     if (match.status === 'completed') {
       res.status(400).json({ error: 'Match is already completed.' });
       return;
@@ -811,6 +914,10 @@ app.post(
     const fielderId = isWicket && typeof req.body?.fielderId === 'string' && req.body.fielderId
       ? req.body.fielderId
       : undefined;
+    const commentary =
+      typeof req.body?.commentary === 'string' && req.body.commentary.trim()
+        ? req.body.commentary.trim()
+        : undefined;
 
     const playersMap = new Map(db.players.map((p) => [p.id, p]));
     const teamsMap = new Map(db.teams.map((t) => [t.id, t]));
@@ -821,6 +928,7 @@ app.post(
 
     const delivery: Delivery = {
       id: `del_${crypto.randomBytes(5).toString('hex')}`,
+      clientMutationId,
       inningsNumber: inn.inningsNumber,
       overNumber,
       ballInOver: extraType === 'wide' || extraType === 'no_ball' ? 0 : ballInOver,
@@ -834,12 +942,12 @@ app.post(
       wicketType,
       dismissedPlayerId,
       fielderId,
+      commentary,
       timestamp: new Date().toISOString(),
     };
 
     inn.deliveries.push(delivery);
 
-    // Compute rotated crease state
     let nextStriker = inn.strikerId;
     let nextNonStriker = inn.nonStrikerId;
 
@@ -873,7 +981,6 @@ app.post(
     inn.strikerId = nextStriker;
     inn.nonStrikerId = nextNonStriker;
 
-    // Evaluate innings / match completion
     const evalResult = evaluateMatchCompletion(match, playersMap, teamsMap);
     if (evalResult.shouldEndInnings && match.currentInnings === 1) {
       inn.isCompleted = true;
@@ -892,11 +999,53 @@ app.post(
   },
 );
 
-// Undo last ball in active innings
+// Edit delivery in scoring history
+app.patch(
+  '/api/matches/:id/deliveries/:deliveryId',
+  requireAuth,
+  requireRoles(['super_admin', 'team_admin', 'scorer']),
+  (req: AuthenticatedRequest, res: Response) => {
+    const db = loadDatabase();
+    const match = db.matches.find((m) => m.id === req.params.id);
+    if (!match) {
+      res.status(404).json({ error: 'Match not found.' });
+      return;
+    }
+
+    let targetDelivery: Delivery | undefined;
+    for (const inn of match.innings) {
+      targetDelivery = inn.deliveries.find((d) => d.id === req.params.deliveryId);
+      if (targetDelivery) break;
+    }
+
+    if (!targetDelivery) {
+      res.status(404).json({ error: 'Delivery record not found.' });
+      return;
+    }
+
+    if (req.body?.runsOffBat !== undefined) {
+      targetDelivery.runsOffBat = Math.max(0, Math.min(6, Math.trunc(Number(req.body.runsOffBat) || 0)));
+    }
+    if (['none', 'wide', 'no_ball', 'bye', 'leg_bye'].includes(req.body?.extraType)) {
+      targetDelivery.extraType = req.body.extraType;
+    }
+    if (req.body?.extraRuns !== undefined) {
+      targetDelivery.extraRuns = Math.max(0, Math.min(12, Math.trunc(Number(req.body.extraRuns) || 0)));
+    }
+    if (typeof req.body?.commentary === 'string') {
+      targetDelivery.commentary = req.body.commentary.trim();
+    }
+
+    saveDatabase(db);
+    broadcastStateChange('delivery_edited', match.id);
+    res.json({ match, delivery: targetDelivery });
+  },
+);
+
 app.post(
   '/api/matches/:id/undo',
   requireAuth,
-  requireRoles(['admin', 'scorer']),
+  requireRoles(['super_admin', 'team_admin', 'scorer']),
   (req: AuthenticatedRequest, res: Response) => {
     const db = loadDatabase();
     const match = db.matches.find((m) => m.id === req.params.id);
@@ -917,7 +1066,6 @@ app.post(
     match.winnerTeamId = undefined;
     match.resultSummary = undefined;
 
-    // Restore exact striker/non-striker/bowler from the popped ball's pre-ball state!
     inn.strikerId = popped.strikerId;
     inn.nonStrikerId = popped.nonStrikerId;
     inn.bowlerId = popped.bowlerId;
@@ -928,11 +1076,10 @@ app.post(
   },
 );
 
-// Update active batters, bowler, swap strike, or start 2nd innings
 app.post(
   '/api/matches/:id/crease',
   requireAuth,
-  requireRoles(['admin', 'scorer']),
+  requireRoles(['super_admin', 'team_admin', 'scorer']),
   (req: AuthenticatedRequest, res: Response) => {
     const db = loadDatabase();
     const match = db.matches.find((m) => m.id === req.params.id);
@@ -1008,11 +1155,10 @@ app.post(
   },
 );
 
-// Settings update (Admin only)
 app.patch(
   '/api/settings',
   requireAuth,
-  requireRoles(['admin']),
+  requireRoles(['super_admin']),
   (req: AuthenticatedRequest, res: Response) => {
     const db = loadDatabase();
     if (typeof req.body?.organizationName === 'string' && req.body.organizationName.trim()) {
@@ -1065,11 +1211,11 @@ async function startServer(): Promise<void> {
 
   const port = Number(process.env.PORT) || 3000;
   app.listen(port, '0.0.0.0', () => {
-    console.log(`CRICKET PRO server listening on http://0.0.0.0:${port}`);
+    console.log(`CRICNEXA server listening on http://0.0.0.0:${port}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start CRICKET PRO server:', err);
+  console.error('Failed to start CRICNEXA server:', err);
   process.exit(1);
 });

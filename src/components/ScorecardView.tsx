@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowLeft, Award, Download, FileSpreadsheet, Printer } from 'lucide-react';
+import { ArrowLeft, Award, Check, Download, FileSpreadsheet, Printer, Share2 } from 'lucide-react';
 import type { Match, Player, Team } from '../shared/types.ts';
 import { computeInningsSummary } from '../shared/cricketEngine.ts';
 import {
@@ -26,6 +26,7 @@ export function ScorecardView({
   const [selectedInnings, setSelectedInnings] = useState<number>(
     match.innings[0]?.inningsNumber ?? 1,
   );
+  const [copiedShare, setCopiedShare] = useState(false);
 
   const playersMap = new Map(players.map((p) => [p.id, p]));
   const teamsMap = new Map(teams.map((t) => [t.id, t]));
@@ -36,6 +37,27 @@ export function ScorecardView({
 
   const potm = match.playerOfMatchId ? playersMap.get(match.playerOfMatchId) : undefined;
   const tossTeam = match.tossWinnerId ? teamsMap.get(match.tossWinnerId) : undefined;
+
+  const handleShare = async () => {
+    const scoreLines = summaries
+      .map(
+        (s) =>
+          `${teamsMap.get(s.battingTeamId)?.shortName ?? 'Team'}: ${s.totalRuns}/${s.wickets} (${s.oversText} ov)`,
+      )
+      .join(' | ');
+    const shareText = `CRICNEXA Match Report: ${match.title}\n${scoreLines}\n${match.resultSummary || 'In Progress'}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: match.title, text: shareText });
+      } else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(shareText);
+        setCopiedShare(true);
+        setTimeout(() => setCopiedShare(false), 2500);
+      }
+    } catch {
+      // Share cancelled
+    }
+  };
 
   // Compute cumulative worm series for both innings
   const buildCumulative = (s?: (typeof summaries)[number]) => {
@@ -72,6 +94,14 @@ export function ScorecardView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleShare}
+            className="flex min-h-[40px] items-center gap-2 rounded-xl border border-white/10 bg-[#0B1220] px-3.5 py-2 text-xs font-medium text-slate-200 hover:border-emerald-500/40 hover:text-emerald-300"
+          >
+            {copiedShare ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Share2 className="h-3.5 w-3.5" />}
+            {copiedShare ? 'Copied' : 'Share'}
+          </button>
           <button
             type="button"
             onClick={() => exportMatchScorecardPdf(match, players, teams)}

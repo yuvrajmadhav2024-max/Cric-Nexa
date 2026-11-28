@@ -65,14 +65,14 @@ export function AuthModal({
             </div>
             <div>
               <h2 id="auth-modal-title" className="font-display text-lg font-semibold text-white">
-                {activeMode === 'claim' ? 'Claim Primary Admin Account' : 'Sign In to Cricket Pro'}
+                {activeMode === 'claim' ? 'Claim Super Admin Account' : 'Sign In to CRICNEXA'}
               </h2>
               <p className="text-xs text-slate-400">
                 {activeMode === 'claim'
-                  ? 'First-run setup: create the administrator login for scoring and league management.'
+                  ? 'First-run setup: create the Super Admin login for scoring and league management.'
                   : authStatus.requiresEnvPasscode
-                    ? 'Enter your scorer email/password or server admin passcode.'
-                    : 'Sign in with your administrator or official scorer credentials.'}
+                    ? 'Enter your CRICNEXA email/password or server admin passcode.'
+                    : 'Sign in with your Super Admin, Team Admin, Scorer, Coach, or Player account.'}
               </p>
             </div>
           </div>

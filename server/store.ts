@@ -438,7 +438,7 @@ function createInitialSeed(): DatabaseState {
     tournaments,
     matches,
     settings: {
-      organizationName: 'CRICKET PRO Analytics Academy',
+      organizationName: 'CRICNEXA Performance Academy',
       defaultFormat: 'T20',
       defaultOvers: 20,
       wideRuns: 1,
@@ -484,7 +484,7 @@ export function saveDatabase(nextState: DatabaseState): void {
 
 export function getPublicState(): PublicAppState {
   const db = loadDatabase();
-  const hasAdmin = db.users.some((u) => u.role === 'admin');
+  const hasAdmin = db.users.some((u) => u.role === 'admin' || u.role === 'super_admin');
   return {
     teams: db.teams,
     players: db.players,

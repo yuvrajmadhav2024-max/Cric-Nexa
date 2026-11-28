@@ -39,6 +39,15 @@ export interface FallOfWicket {
   dismissalText: string;
 }
 
+export interface CommentaryItem {
+  id: string;
+  overLabel: string;
+  text: string;
+  isWicket: boolean;
+  isBoundary: boolean;
+  runs: number;
+}
+
 export interface InningsSummary {
   inningsNumber: 1 | 2;
   battingTeamId: string;
@@ -68,6 +77,7 @@ export interface InningsSummary {
     wickets: number;
     balls: { label: string; isWicket: boolean; isBoundary: boolean; isExtra: boolean }[];
   }[];
+  commentaryFeed: CommentaryItem[];
   computedStrikerId: string;
   computedNonStrikerId: string;
   computedBowlerId: string;
@@ -90,7 +100,15 @@ export interface PlayerCareerStats {
   hundreds: number;
   battingAverage: number;
   strikeRate: number;
-  recentBatting: { matchId: string; date: string; runs: number; balls: number; notOut: boolean; opponent: string }[];
+  battingConsistency: number;
+  recentBatting: {
+    matchId: string;
+    date: string;
+    runs: number;
+    balls: number;
+    notOut: boolean;
+    opponent: string;
+  }[];
   bowlingInnings: number;
   legalBallsBowled: number;
   oversBowled: string;
@@ -100,9 +118,17 @@ export interface PlayerCareerStats {
   economy: number;
   bowlingAverage: number;
   bowlingStrikeRate: number;
+  bowlingConsistency: number;
   bestBowlingWickets: number;
   bestBowlingRuns: number;
-  recentBowling: { matchId: string; date: string; wickets: number; runs: number; overs: string; opponent: string }[];
+  recentBowling: {
+    matchId: string;
+    date: string;
+    wickets: number;
+    runs: number;
+    overs: string;
+    opponent: string;
+  }[];
   catches: number;
   runOuts: number;
   stumpings: number;
@@ -164,6 +190,58 @@ export function deliveryBowlerRuns(d: Delivery): number {
   return d.runsOffBat + d.extraRuns;
 }
 
+export function buildAutoCommentary(
+  d: Delivery,
+  playersMap: Map<string, Player>,
+): string {
+  if (d.commentary && d.commentary.trim()) return d.commentary.trim();
+  const bowler = playersMap.get(d.bowlerId)?.name ?? 'Bowler';
+  const striker = playersMap.get(d.strikerId)?.name ?? 'Batter';
+  const fielder = d.fielderId ? playersMap.get(d.fielderId)?.name ?? 'Fielder' : 'Fielder';
+
+  if (d.isWicket) {
+    if (d.wicketType === 'caught') {
+      return `${bowler} to ${striker}, OUT! Caught by ${fielder}!`;
+    }
+    if (d.wicketType === 'bowled') {
+      return `${bowler} to ${striker}, OUT! Clean bowled!`;
+    }
+    if (d.wicketType === 'lbw') {
+      return `${bowler} to ${striker}, OUT! Trapped LBW in front!`;
+    }
+    if (d.wicketType === 'stumped') {
+      return `${bowler} to ${striker}, OUT! Sharp stumping by ${fielder}!`;
+    }
+    if (d.wicketType === 'run_out') {
+      return `${bowler} to ${striker}, OUT! Direct hit run out by ${fielder}!`;
+    }
+    return `${bowler} to ${striker}, OUT! Hit wicket!`;
+  }
+
+  if (d.extraType === 'wide') {
+    return `${bowler} to ${striker}, Wide ball (${d.extraRuns} extra${d.extraRuns > 1 ? 's' : ''}).`;
+  }
+  if (d.extraType === 'no_ball') {
+    return `${bowler} to ${striker}, No Ball! ${d.runsOffBat > 0 ? `${d.runsOffBat} off the bat.` : 'Free hit coming up.'}`;
+  }
+  if (d.extraType === 'bye') {
+    return `${bowler} to ${striker}, ${d.extraRuns} bye${d.extraRuns === 1 ? '' : 's'}.`;
+  }
+  if (d.extraType === 'leg_bye') {
+    return `${bowler} to ${striker}, ${d.extraRuns} leg bye${d.extraRuns === 1 ? '' : 's'}.`;
+  }
+  if (d.runsOffBat === 6) {
+    return `${bowler} to ${striker}, SIX! Massive strike sent deep over the ropes!`;
+  }
+  if (d.runsOffBat === 4) {
+    return `${bowler} to ${striker}, FOUR! Timed cleanly through the gap.`;
+  }
+  if (d.runsOffBat === 0) {
+    return `${bowler} to ${striker}, dot ball, disciplined line.`;
+  }
+  return `${bowler} to ${striker}, ${d.runsOffBat} run${d.runsOffBat === 1 ? '' : 's'} taken.`;
+}
+
 export function computeInningsSummary(
   innings: InningsState,
   playersMap: Map<string, Player>,
@@ -179,6 +257,7 @@ export function computeInningsSummary(
   const battingMap = new Map<string, InningsBattingRow>();
   const bowlingMap = new Map<string, InningsBowlingRow>();
   const fallOfWickets: FallOfWicket[] = [];
+  const commentaryFeed: CommentaryItem[] = [];
 
   const ensureBatter = (playerId: string) => {
     if (!playerId) return null;
@@ -328,7 +407,15 @@ export function computeInningsSummary(
       isExtra: d.extraType !== 'none',
     });
 
-    // Strike rotation from runs crossed
+    commentaryFeed.push({
+      id: d.id,
+      overLabel: formatOvers(legalBalls),
+      text: buildAutoCommentary(d, playersMap),
+      isWicket: d.isWicket,
+      isBoundary: d.runsOffBat === 4 || d.runsOffBat === 6,
+      runs: totalBallRuns,
+    });
+
     let crossedRuns = d.runsOffBat;
     if (d.extraType === 'bye' || d.extraType === 'leg_bye') {
       crossedRuns += d.extraRuns;
@@ -382,7 +469,6 @@ export function computeInningsSummary(
       }
     }
 
-    // End of over swap
     if (legal && legalBalls % 6 === 0) {
       const tmp = currentStriker;
       currentStriker = currentNonStriker;
@@ -390,7 +476,6 @@ export function computeInningsSummary(
     }
   }
 
-  // Maiden overs calculation
   for (const [, og] of overGroups.entries()) {
     if (og.legalCount === 6 && og.bowlerRuns === 0) {
       const b = bowlingMap.get(og.bowlerId);
@@ -462,6 +547,7 @@ export function computeInningsSummary(
       balls: partnershipBalls,
     },
     overSummaries,
+    commentaryFeed: commentaryFeed.reverse(),
     computedStrikerId: finalStriker,
     computedNonStrikerId: finalNonStriker,
     computedBowlerId: finalBowler,
@@ -495,6 +581,7 @@ export function computeAllPlayerCareers(
       hundreds: 0,
       battingAverage: 0,
       strikeRate: 0,
+      battingConsistency: 0,
       recentBatting: [],
       bowlingInnings: 0,
       legalBallsBowled: 0,
@@ -505,6 +592,7 @@ export function computeAllPlayerCareers(
       economy: 0,
       bowlingAverage: 0,
       bowlingStrikeRate: 0,
+      bowlingConsistency: 0,
       bestBowlingWickets: 0,
       bestBowlingRuns: 0,
       recentBowling: [],
@@ -635,6 +723,14 @@ export function computeAllPlayerCareers(
         ? Number(((st.runs / st.ballsFaced) * 100).toFixed(2))
         : 0;
 
+    // Batting consistency: % of innings scoring >= 15 runs
+    if (st.recentBatting.length > 0) {
+      const consistentInns = st.recentBatting.filter((r) => r.runs >= 15).length;
+      st.battingConsistency = Math.round(
+        (consistentInns / st.recentBatting.length) * 100,
+      );
+    }
+
     st.oversBowled = formatOvers(st.legalBallsBowled);
     st.economy =
       st.legalBallsBowled > 0
@@ -645,9 +741,16 @@ export function computeAllPlayerCareers(
     st.bowlingStrikeRate =
       st.wickets > 0 ? Number((st.legalBallsBowled / st.wickets).toFixed(2)) : 0;
 
+    // Bowling consistency: % of spells taking >= 1 wicket
+    if (st.recentBowling.length > 0) {
+      const wicketSpells = st.recentBowling.filter((r) => r.wickets >= 1).length;
+      st.bowlingConsistency = Math.round(
+        (wicketSpells / st.recentBowling.length) * 100,
+      );
+    }
+
     st.totalDismissals = st.catches + st.runOuts + st.stumpings;
 
-    // MVP score: 1 pt/run + 20 pts/wicket + 10 pts/dismissal + 2 pts/six + 1 pt/four + POTM bonus
     st.mvpPoints =
       st.mvpPoints +
       st.runs +
@@ -656,8 +759,8 @@ export function computeAllPlayerCareers(
       st.sixes * 2 +
       st.fours;
 
-    st.recentBatting = st.recentBatting.slice(-8).reverse();
-    st.recentBowling = st.recentBowling.slice(-8).reverse();
+    st.recentBatting = st.recentBatting.slice(-10).reverse();
+    st.recentBowling = st.recentBowling.slice(-10).reverse();
   }
 
   return statsMap;
@@ -872,7 +975,6 @@ export function evaluateMatchCompletion(
     resultSummary = `${team1Name} won by ${runMargin} run${runMargin === 1 ? '' : 's'}`;
   }
 
-  // Suggest POTM by match impact
   const impact = new Map<string, number>();
   for (const s of [s1, s2]) {
     for (const b of s.battingCard) {

@@ -1,0 +1,126 @@
+name: Build & Publish Debug APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-debug-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Temurin Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Verify Java environment
+        run: |
+          java -version
+          echo "JAVA_HOME=$JAVA_HOME"
+          JAVA_MAJOR=$(java -version 2>&1 | head -n 1 | sed -E 's/.*"([0-9]+).*/\1/')
+          echo "Detected Java major version: $JAVA_MAJOR"
+          if [ "$JAVA_MAJOR" != "17" ]; then
+            echo "Expected Java 17, but detected Java $JAVA_MAJOR"
+            exit 1
+          fi
+
+      - name: Confirm AGP version is 9.1.1
+        run: |
+          AGP_LINE=$(grep -E '^[[:space:]]*agp[[:space:]]*=' gradle/libs.versions.toml || true)
+          echo "Detected version entry: $AGP_LINE"
+          if ! echo "$AGP_LINE" | grep -qE 'agp[[:space:]]*=[[:space:]]*"9\.1\.1"'; then
+            echo "ERROR: gradle/libs.versions.toml must contain agp = \"9.1.1\""
+            exit 1
+          fi
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Create temporary debug keystore
+        run: |
+          rm -f ./debug.keystore
+          keytool -genkeypair -v \
+            -keystore ./debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Build Debug APK
+        run: |
+          gradle :app:assembleDebug --stacktrace --no-daemon
+        env:
+          GRADLE_OPTS: "-Xmx2048m -Dorg.gradle.daemon=false"
+
+      - name: Remove temporary debug keystore
+        if: always()
+        run: rm -f ./debug.keystore
+
+      - name: Verify Debug APK exists
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: Debug APK not found at $APK_PATH"
+            exit 1
+          fi
+          ls -lh "$APK_PATH"
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+
+      - name: Prepare APK release asset
+        id: prepare_asset
+        run: |
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          SANITIZED_REPO=$(echo "$REPO_NAME" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g')
+          ASSET_DIR="${RUNNER_TEMP}/release-assets"
+          mkdir -p "$ASSET_DIR"
+          ASSET_NAME="${SANITIZED_REPO}-debug-build-${GITHUB_RUN_NUMBER}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "${ASSET_DIR}/${ASSET_NAME}"
+          echo "asset_path=${ASSET_DIR}/${ASSET_NAME}" >> "$GITHUB_OUTPUT"
+          echo "asset_name=${ASSET_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish APK to GitHub Releases
+        id: publish_release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="debug-apk-build-${{ github.run_number }}-${{ github.run_attempt }}"
+          ASSET_PATH="${{ steps.prepare_asset.outputs.asset_path }}"
+          gh release create "$TAG" "$ASSET_PATH" \
+            --title "CRICNEXA Debug APK (Build #${{ github.run_number }})" \
+            --notes "Automated debug APK build from commit ${{ github.sha }}." \
+            --latest
+          RELEASE_URL=$(gh release view "$TAG" --json url -q .url)
+          echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "release_url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Report APK download result
+        run: |
+          echo "Workflow artifact name: app-debug-apk"
+          echo "Prepared release asset: ${{ steps.prepare_asset.outputs.asset_name }}"
+          if [ "${{ steps.publish_release.outcome }}" = "success" ]; then
+            echo "GitHub Release published: ${{ steps.publish_release.outputs.release_url }}"
+          else
+            echo "GitHub Release creation skipped or failed; download the APK from the app-debug-apk workflow artifact."
+          fi

@@ -3,20 +3,21 @@ import {
   Activity,
   BarChart3,
   CalendarDays,
-  LayoutDashboard,
+  Home,
   Lock,
   LogOut,
   Menu,
   Radio,
   Settings,
   Shield,
-  ShieldCheck,
   Trophy,
+  UserCircle2,
   Users,
   X,
 } from 'lucide-react';
 import type { PublicAppState, UserPublic } from './shared/types.ts';
 import { fetchPublicState, setAuthToken } from './lib/api.ts';
+import { syncOfflineQueue } from './lib/offlineSync.ts';
 import { AdminView } from './components/AdminView.tsx';
 import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
@@ -24,6 +25,7 @@ import { DashboardView } from './components/DashboardView.tsx';
 import { LiveScorerView } from './components/LiveScorerView.tsx';
 import { MatchesView } from './components/MatchesView.tsx';
 import { PlayersView } from './components/PlayersView.tsx';
+import { ProfileView } from './components/ProfileView.tsx';
 import { RecordsView } from './components/RecordsView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import { TeamsView } from './components/TeamsView.tsx';
@@ -38,27 +40,53 @@ type NavKey =
   | 'tournaments'
   | 'records'
   | 'analytics'
-  | 'admin'
-  | 'settings';
+  | 'profile'
+  | 'settings'
+  | 'admin';
 
-const NAV_ITEMS: { key: NavKey; label: string; icon: typeof LayoutDashboard }[] = [
-  { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { key: 'scoring', label: 'Live Scoring', icon: Radio },
+const NAV_ITEMS: { key: NavKey; label: string; icon: typeof Home }[] = [
+  { key: 'dashboard', label: 'Home', icon: Home },
+  { key: 'scoring', label: 'Live Score', icon: Radio },
   { key: 'players', label: 'Players', icon: Users },
   { key: 'teams', label: 'Teams', icon: Shield },
   { key: 'matches', label: 'Matches', icon: CalendarDays },
   { key: 'tournaments', label: 'Tournaments', icon: Trophy },
   { key: 'records', label: 'Records', icon: Activity },
   { key: 'analytics', label: 'Analytics', icon: BarChart3 },
-  { key: 'admin', label: 'Admin Panel', icon: ShieldCheck },
+  { key: 'profile', label: 'Profile', icon: UserCircle2 },
   { key: 'settings', label: 'Settings', icon: Settings },
 ];
+
+function CricNexaLogo({ size = 24 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 32 32"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <rect width="32" height="32" rx="8" fill="#0B1220" stroke="#10B981" strokeWidth="1.5" />
+      <path
+        d="M11 22V10M16 22V8M21 22V10"
+        stroke="#34D399"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      <path d="M9.5 10H22.5" stroke="#10B981" strokeWidth="2" strokeLinecap="round" />
+      <circle cx="23.5" cy="21.5" r="3" fill="#10B981" />
+    </svg>
+  );
+}
 
 export default function App() {
   const [activeNav, setActiveNav] = useState<NavKey>('dashboard');
   const [state, setState] = useState<PublicAppState | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [showSplash, setShowSplash] = useState(true);
 
   const [currentUser, setCurrentUser] = useState<UserPublic | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -86,6 +114,11 @@ export default function App() {
     refreshState();
   }, [refreshState]);
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => setShowSplash(false), 750);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   // Real-time Server-Sent Events subscription
   useEffect(() => {
     const es = new EventSource('/api/stream');
@@ -95,6 +128,18 @@ export default function App() {
     return () => {
       es.close();
     };
+  }, [refreshState]);
+
+  // Auto-sync queued offline scoring deliveries when connectivity returns
+  useEffect(() => {
+    const handleOnline = async () => {
+      const res = await syncOfflineQueue();
+      if (res.synced > 0) {
+        refreshState();
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
   }, [refreshState]);
 
   const navigateTo = (tab: string) => {
@@ -122,20 +167,48 @@ export default function App() {
     setCurrentUser(null);
   };
 
-  const activeNavMeta = NAV_ITEMS.find((i) => i.key === activeNav) ?? NAV_ITEMS[0];
+  const activeNavMeta =
+    activeNav === 'admin'
+      ? { key: 'admin', label: 'Admin Console' }
+      : (NAV_ITEMS.find((i) => i.key === activeNav) ?? NAV_ITEMS[0]);
   const hasLiveMatch = Boolean(state?.matches.some((m) => m.status === 'live'));
 
   return (
     <div className="min-h-screen bg-[#060B14] text-slate-100 flex flex-col lg:flex-row">
+      {/* Branded Splash Overlay */}
+      {showSplash && (
+        <div
+          onClick={() => setShowSplash(false)}
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#04070D] px-6 text-center transition-opacity duration-300 cursor-pointer"
+          aria-label="CRICNEXA Splash"
+        >
+          <CricNexaLogo size={56} />
+          <h1 className="mt-4 font-display text-3xl font-bold tracking-tight text-white">
+            CRIC<span className="text-emerald-400">NEXA</span>
+          </h1>
+          <p className="mt-1.5 text-xs tracking-wide text-slate-400">
+            Every Run. Every Wicket. Every Record.
+          </p>
+        </div>
+      )}
+
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-white/[0.07] bg-[#04070D] no-print">
-        <div className="flex h-16 items-center px-6 border-b border-white/[0.06]">
+        <div className="flex h-16 items-center px-5 border-b border-white/[0.06]">
           <button
             type="button"
             onClick={() => navigateTo('dashboard')}
-            className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 text-left"
+            className="flex items-center gap-2.5 text-left shrink-0"
           >
-            CRICKET <span className="text-emerald-400">PRO</span>
+            <CricNexaLogo size={28} />
+            <div>
+              <div className="font-display text-base font-bold tracking-tight text-white leading-none">
+                CRIC<span className="text-emerald-400">NEXA</span>
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">
+                Performance & Analytics
+              </div>
+            </div>
           </button>
         </div>
 
@@ -174,7 +247,7 @@ export default function App() {
                   {currentUser.name}
                 </div>
                 <div className="text-[11px] text-emerald-400 capitalize">
-                  {currentUser.role}
+                  {currentUser.role.replace('_', ' ')}
                 </div>
               </div>
               <button
@@ -204,9 +277,12 @@ export default function App() {
       <div className="flex-1 lg:pl-64 flex flex-col min-h-screen pb-16 lg:pb-0">
         {/* Top Header Bar (Strict 3-zone / single-row contract) */}
         <header className="sticky top-0 z-30 flex h-14 lg:h-16 items-center justify-between gap-4 border-b border-white/[0.06] bg-[#060B14]/90 px-4 sm:px-6 backdrop-blur-md no-print">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="lg:hidden font-display text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0">
-              CRICKET <span className="text-emerald-400">PRO</span>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="lg:hidden flex items-center gap-2 font-display text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0">
+              <CricNexaLogo size={24} />
+              <span>
+                CRIC<span className="text-emerald-400">NEXA</span>
+              </span>
             </span>
             <span className="hidden lg:inline text-sm font-semibold text-white whitespace-nowrap">
               {activeNavMeta.label}
@@ -217,11 +293,13 @@ export default function App() {
             {currentUser ? (
               <button
                 type="button"
-                onClick={() => navigateTo('admin')}
+                onClick={() => navigateTo('profile')}
                 className="inline-flex min-h-[38px] items-center gap-2 rounded-xl border border-white/10 bg-[#0B1220] px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:border-emerald-500/40 whitespace-nowrap shrink-0"
               >
                 <span className="truncate max-w-[140px]">{currentUser.name}</span>
-                <span className="text-emerald-400 capitalize">· {currentUser.role}</span>
+                <span className="text-emerald-400 capitalize">
+                  · {currentUser.role.replace('_', ' ')}
+                </span>
               </button>
             ) : (
               <button
@@ -304,6 +382,8 @@ export default function App() {
               {activeNav === 'tournaments' && (
                 <TournamentsView
                   state={state}
+                  currentUser={currentUser}
+                  onStateChanged={refreshState}
                   onOpenMatch={handleOpenMatch}
                   onOpenPlayer={handleOpenPlayer}
                 />
@@ -313,6 +393,16 @@ export default function App() {
               )}
               {activeNav === 'analytics' && (
                 <AnalyticsView state={state} onOpenPlayer={handleOpenPlayer} />
+              )}
+              {activeNav === 'profile' && (
+                <ProfileView
+                  state={state}
+                  currentUser={currentUser}
+                  onRequireAuth={() => setAuthModalOpen(true)}
+                  onSignOut={handleSignOut}
+                  onOpenAdmin={() => navigateTo('admin')}
+                  onStateChanged={refreshState}
+                />
               )}
               {activeNav === 'admin' && (
                 <AdminView
@@ -342,11 +432,11 @@ export default function App() {
       >
         {(
           [
-            ['dashboard', 'Home', LayoutDashboard],
-            ['scoring', 'Scoring', Radio],
+            ['dashboard', 'Home', Home],
+            ['scoring', 'Live Score', Radio],
             ['matches', 'Matches', CalendarDays],
             ['records', 'Records', Activity],
-          ] as [NavKey, string, typeof LayoutDashboard][]
+          ] as [NavKey, string, typeof Home][]
         ).map(([key, label, Icon]) => {
           const active = activeNav === key;
           return (
@@ -383,7 +473,7 @@ export default function App() {
           <div className="w-full rounded-t-3xl border-t border-white/10 bg-[#0B1220] p-5 space-y-4">
             <div className="flex items-center justify-between">
               <span className="font-display text-base font-semibold text-white">
-                All Sections
+                CRICNEXA Sections
               </span>
               <button
                 type="button"

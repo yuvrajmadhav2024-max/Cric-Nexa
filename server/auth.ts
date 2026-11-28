@@ -102,13 +102,22 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
   next();
 }
 
+export function isAdminRole(role?: UserRole): boolean {
+  return role === 'super_admin' || role === 'admin' || role === 'team_admin';
+}
+
 export function requireRoles(roles: UserRole[]) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
     if (!req.authUser) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    if (!roles.includes(req.authUser.role)) {
+    const effectiveRole = req.authUser.role;
+    const allowed =
+      roles.includes(effectiveRole) ||
+      (effectiveRole === 'super_admin' && roles.includes('admin')) ||
+      (effectiveRole === 'admin' && roles.includes('super_admin'));
+    if (!allowed) {
       res.status(403).json({ error: 'Insufficient permissions for this action.' });
       return;
     }

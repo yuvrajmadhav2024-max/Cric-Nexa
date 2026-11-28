@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Download, FileSpreadsheet, Printer } from 'lucide-react';
+import { ArrowLeftRight, Download, FileSpreadsheet, Printer } from 'lucide-react';
 import type { PublicAppState } from '../shared/types.ts';
 import {
   computeAllPlayerCareers,
@@ -19,6 +19,11 @@ interface AnalyticsViewProps {
 
 export function AnalyticsView({ state, onOpenPlayer }: AnalyticsViewProps) {
   const [selectedTournamentId, setSelectedTournamentId] = useState<string>('ALL');
+  const [formWindow, setFormWindow] = useState<5 | 10>(5);
+  const [playerAId, setPlayerAId] = useState<string>(state.players[0]?.id ?? '');
+  const [playerBId, setPlayerBId] = useState<string>(
+    state.players[1]?.id ?? state.players[0]?.id ?? '',
+  );
 
   const scopedMatches =
     selectedTournamentId === 'ALL'
@@ -73,6 +78,7 @@ export function AnalyticsView({ state, onOpenPlayer }: AnalyticsViewProps) {
   const matchProgression = [...scopedMatches]
     .filter((m) => m.status !== 'scheduled')
     .sort((a, b) => a.date.localeCompare(b.date))
+    .slice(-formWindow)
     .map((m) => {
       const totalRuns = m.innings.reduce(
         (acc, inn) => acc + computeInningsSummary(inn, playersMap).totalRuns,
@@ -85,11 +91,13 @@ export function AnalyticsView({ state, onOpenPlayer }: AnalyticsViewProps) {
       };
     });
 
+  const statA = careers.get(playerAId);
+  const statB = careers.get(playerBId);
+
   return (
     <div className="space-y-6">
-      {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-4 no-print">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <select
             value={selectedTournamentId}
             onChange={(e) => setSelectedTournamentId(e.target.value)}
@@ -103,6 +111,23 @@ export function AnalyticsView({ state, onOpenPlayer }: AnalyticsViewProps) {
               </option>
             ))}
           </select>
+
+          <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-[#0B1220] p-1">
+            {([5, 10] as const).map((w) => (
+              <button
+                key={w}
+                type="button"
+                onClick={() => setFormWindow(w)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                  formWindow === w
+                    ? 'bg-emerald-500 text-slate-950 font-semibold'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Last {w} Matches
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -142,7 +167,73 @@ export function AnalyticsView({ state, onOpenPlayer }: AnalyticsViewProps) {
         </div>
       </div>
 
-      {/* Charts Grid */}
+      {/* Player Comparison Tool */}
+      {state.players.length >= 2 && (
+        <div className="rounded-2xl border border-white/[0.08] bg-[#0B1220] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <ArrowLeftRight className="h-4 w-4 text-emerald-400" />
+              <h3 className="font-display text-base font-semibold text-white">
+                Player Comparison & Consistency
+              </h3>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={playerAId}
+                onChange={(e) => setPlayerAId(e.target.value)}
+                aria-label="Select first player"
+                className="rounded-xl border border-white/10 bg-[#060B14] px-3 py-2 text-xs text-white"
+              >
+                {state.players.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({teamsMap.get(p.teamId)?.shortName})
+                  </option>
+                ))}
+              </select>
+              <span className="text-xs text-slate-500">vs</span>
+              <select
+                value={playerBId}
+                onChange={(e) => setPlayerBId(e.target.value)}
+                aria-label="Select second player"
+                className="rounded-xl border border-white/10 bg-[#060B14] px-3 py-2 text-xs text-white"
+              >
+                {state.players.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({teamsMap.get(p.teamId)?.shortName})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 text-xs border-t border-white/[0.06] pt-3">
+            {[
+              ['Total Runs', statA?.runs ?? 0, statB?.runs ?? 0],
+              ['Batting Average', statA?.battingAverage.toFixed(2) ?? '0.00', statB?.battingAverage.toFixed(2) ?? '0.00'],
+              ['Strike Rate', statA?.strikeRate.toFixed(1) ?? '0.0', statB?.strikeRate.toFixed(1) ?? '0.0'],
+              ['Batting Consistency', `${statA?.battingConsistency ?? 0}%`, `${statB?.battingConsistency ?? 0}%`],
+              ['Wickets', statA?.wickets ?? 0, statB?.wickets ?? 0],
+              ['Bowling Economy', statA?.economy.toFixed(2) ?? '0.00', statB?.economy.toFixed(2) ?? '0.00'],
+              ['Bowling Consistency', `${statA?.bowlingConsistency ?? 0}%`, `${statB?.bowlingConsistency ?? 0}%`],
+              ['MVP Points', statA?.mvpPoints ?? 0, statB?.mvpPoints ?? 0],
+            ].map(([metric, aVal, bVal]) => (
+              <div
+                key={String(metric)}
+                className="col-span-3 grid grid-cols-3 items-center py-1.5 border-b border-white/[0.04] last:border-b-0"
+              >
+                <span className="font-mono font-semibold text-emerald-400 tabular-nums">
+                  {aVal}
+                </span>
+                <span className="text-center text-slate-400">{metric}</span>
+                <span className="text-right font-mono font-semibold text-sky-400 tabular-nums">
+                  {bVal}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="rounded-2xl border border-white/[0.07] bg-[#0B1220] p-5 print-surface">
           <h3 className="font-display text-base font-semibold text-white mb-1">
@@ -191,7 +282,7 @@ export function AnalyticsView({ state, onOpenPlayer }: AnalyticsViewProps) {
 
         <div className="rounded-2xl border border-white/[0.07] bg-[#0B1220] p-5 print-surface">
           <h3 className="font-display text-base font-semibold text-white mb-1">
-            Match-by-Match Scoring Progression
+            Last {formWindow} Matches Scoring Progression
           </h3>
           <p className="text-xs text-slate-400 mb-4">
             Combined match aggregate runs across the selected window
@@ -204,7 +295,6 @@ export function AnalyticsView({ state, onOpenPlayer }: AnalyticsViewProps) {
         </div>
       </div>
 
-      {/* Complete Season Ledger */}
       <div className="rounded-2xl border border-white/[0.07] bg-[#0B1220] overflow-hidden print-surface">
         <div className="border-b border-white/[0.06] px-5 py-3.5">
           <h3 className="font-display text-sm font-semibold text-white print-text-dark">
@@ -223,7 +313,7 @@ export function AnalyticsView({ state, onOpenPlayer }: AnalyticsViewProps) {
                 <th className="px-3 py-3 text-right font-medium">SR</th>
                 <th className="px-3 py-3 text-right font-medium">Wkts</th>
                 <th className="px-3 py-3 text-right font-medium">Econ</th>
-                <th className="px-3 py-3 text-right font-medium">Dis</th>
+                <th className="px-3 py-3 text-right font-medium">Cons.</th>
                 <th className="px-5 py-3 text-right font-medium">MVP</th>
               </tr>
             </thead>
@@ -261,7 +351,7 @@ export function AnalyticsView({ state, onOpenPlayer }: AnalyticsViewProps) {
                       {(c?.economy ?? 0).toFixed(2)}
                     </td>
                     <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-300">
-                      {c?.totalDismissals ?? 0}
+                      {c?.battingConsistency ?? 0}%
                     </td>
                     <td className="px-5 py-2.5 text-right font-mono font-semibold tabular-nums text-white">
                       {c?.mvpPoints ?? 0}

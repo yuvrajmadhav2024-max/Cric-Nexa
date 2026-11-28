@@ -44,10 +44,12 @@ export function AdminView({
   // Player Form
   const [pName, setPName] = useState('');
   const [pJersey, setPJersey] = useState('10');
+  const [pAge, setPAge] = useState('');
   const [pTeam, setPTeam] = useState(state.teams[0]?.id ?? '');
   const [pRole, setPRole] = useState<PlayerRole>('Batsman');
   const [pBatStyle, setPBatStyle] = useState('Right-hand bat');
   const [pBowlStyle, setPBowlStyle] = useState('Right-arm medium');
+  const [pDescription, setPDescription] = useState('');
 
   // Team Form
   const [tName, setTName] = useState('');
@@ -74,7 +76,9 @@ export function AdminView({
   const [uPassword, setUPassword] = useState('');
   const [uRole, setURole] = useState<UserRole>('scorer');
 
-  const isAdmin = currentUser?.role === 'admin';
+  const isSuperAdmin =
+    currentUser?.role === 'super_admin' || currentUser?.role === 'admin';
+  const isAdmin = isSuperAdmin || currentUser?.role === 'team_admin';
 
   useEffect(() => {
     if (isAdmin && tab === 'users') {
@@ -95,8 +99,8 @@ export function AdminView({
         </h2>
         <p className="text-xs text-slate-400 leading-relaxed">
           {currentUser
-            ? `You are currently signed in as ${currentUser.name} (${currentUser.role}). Only administrators can manage rosters, tournaments, scorecards, and user roles.`
-            : 'Sign in with an administrator account (or complete first-run admin setup) to manage players, teams, tournaments, matches, and scorer accounts.'}
+            ? `You are currently signed in as ${currentUser.name} (${currentUser.role.replace('_', ' ')}). Super Admins and Team Admins can manage rosters, tournaments, and scorecards.`
+            : 'Sign in with a Super Admin or Team Admin account (or complete first-run admin setup) to manage players, teams, tournaments, matches, and scorer accounts.'}
         </p>
         <button
           type="button"
@@ -135,13 +139,17 @@ export function AdminView({
         body: JSON.stringify({
           name: pName,
           jerseyNumber: Number(pJersey),
+          age: pAge ? Number(pAge) : undefined,
           teamId: pTeam,
           role: pRole,
           battingStyle: pBatStyle,
           bowlingStyle: pBowlStyle,
+          description: pDescription || undefined,
         }),
       });
       setPName('');
+      setPAge('');
+      setPDescription('');
     }, 'Player added to squad.');
   };
 
@@ -280,7 +288,7 @@ export function AdminView({
               placeholder="Player full name"
               className="w-full rounded-xl border border-white/10 bg-[#060B14] px-3.5 py-2.5 text-xs text-white"
             />
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-3 gap-2.5">
               <input
                 type="number"
                 required
@@ -289,12 +297,21 @@ export function AdminView({
                 value={pJersey}
                 onChange={(e) => setPJersey(e.target.value)}
                 placeholder="Jersey #"
-                className="w-full rounded-xl border border-white/10 bg-[#060B14] px-3.5 py-2.5 text-xs text-white font-mono"
+                className="w-full rounded-xl border border-white/10 bg-[#060B14] px-3 py-2.5 text-xs text-white font-mono"
+              />
+              <input
+                type="number"
+                min={10}
+                max={65}
+                value={pAge}
+                onChange={(e) => setPAge(e.target.value)}
+                placeholder="Age"
+                className="w-full rounded-xl border border-white/10 bg-[#060B14] px-3 py-2.5 text-xs text-white font-mono"
               />
               <select
                 value={pRole}
                 onChange={(e) => setPRole(e.target.value as PlayerRole)}
-                className="w-full rounded-xl border border-white/10 bg-[#060B14] px-3 py-2.5 text-xs text-white"
+                className="w-full rounded-xl border border-white/10 bg-[#060B14] px-2.5 py-2.5 text-xs text-white"
               >
                 <option value="Batsman">Batsman</option>
                 <option value="Bowler">Bowler</option>
@@ -326,6 +343,13 @@ export function AdminView({
               onChange={(e) => setPBowlStyle(e.target.value)}
               placeholder="Bowling style"
               className="w-full rounded-xl border border-white/10 bg-[#060B14] px-3.5 py-2.5 text-xs text-white"
+            />
+            <textarea
+              rows={2}
+              value={pDescription}
+              onChange={(e) => setPDescription(e.target.value)}
+              placeholder="Player profile summary (optional)"
+              className="w-full rounded-xl border border-white/10 bg-[#060B14] px-3.5 py-2 text-xs text-white resize-none"
             />
             <button
               type="submit"
@@ -517,6 +541,57 @@ export function AdminView({
                       </select>
                     </div>
                   </div>
+
+                  {/* Playing XI Toggle */}
+                  {squad.length > 0 && (
+                    <div className="border-t border-white/[0.06] pt-3">
+                      <div className="flex items-center justify-between text-[11px] text-slate-400 mb-2">
+                        <span>Playing XI Selection</span>
+                        <span className="font-mono text-emerald-400 tabular-nums">
+                          {t.playingXiIds.length}/11 selected
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                        {squad.map((p) => {
+                          const inXi = t.playingXiIds.includes(p.id);
+                          return (
+                            <label
+                              key={p.id}
+                              className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] cursor-pointer border ${
+                                inXi
+                                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                                  : 'border-white/[0.05] bg-[#060B14] text-slate-400'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={inXi}
+                                onChange={() => {
+                                  const nextXi = inXi
+                                    ? t.playingXiIds.filter((id) => id !== p.id)
+                                    : t.playingXiIds.length < 11
+                                      ? [...t.playingXiIds, p.id]
+                                      : t.playingXiIds;
+                                  runMutation(
+                                    () =>
+                                      apiRequest(`/api/teams/${t.id}`, {
+                                        method: 'PATCH',
+                                        body: JSON.stringify({ playingXiIds: nextXi }),
+                                      }),
+                                    'Playing XI updated.',
+                                  );
+                                }}
+                                className="accent-emerald-500"
+                              />
+                              <span className="truncate">
+                                #{p.jerseyNumber} {p.name}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -772,56 +847,64 @@ export function AdminView({
       {/* Manage Users */}
       {tab === 'users' && (
         <div className="grid gap-6 lg:grid-cols-12">
-          <form
-            onSubmit={handleAddUser}
-            className="lg:col-span-4 rounded-2xl border border-white/[0.07] bg-[#0B1220] p-5 space-y-3.5 h-fit"
-          >
-            <h3 className="font-display text-base font-semibold text-white">
-              Add Scorer or Admin
-            </h3>
-            <input
-              type="text"
-              required
-              value={uName}
-              onChange={(e) => setUName(e.target.value)}
-              placeholder="Full Name"
-              className="w-full rounded-xl border border-white/10 bg-[#060B14] px-3.5 py-2.5 text-xs text-white"
-            />
-            <input
-              type="email"
-              required
-              value={uEmail}
-              onChange={(e) => setUEmail(e.target.value)}
-              placeholder="Email Address"
-              className="w-full rounded-xl border border-white/10 bg-[#060B14] px-3.5 py-2.5 text-xs text-white"
-            />
-            <input
-              type="password"
-              required
-              minLength={6}
-              value={uPassword}
-              onChange={(e) => setUPassword(e.target.value)}
-              placeholder="Password (6+ chars)"
-              className="w-full rounded-xl border border-white/10 bg-[#060B14] px-3.5 py-2.5 text-xs text-white"
-            />
-            <select
-              value={uRole}
-              onChange={(e) => setURole(e.target.value as UserRole)}
-              className="w-full rounded-xl border border-white/10 bg-[#060B14] px-3 py-2.5 text-xs text-white"
+          {isSuperAdmin ? (
+            <form
+              onSubmit={handleAddUser}
+              className="lg:col-span-4 rounded-2xl border border-white/[0.07] bg-[#0B1220] p-5 space-y-3.5 h-fit"
             >
-              <option value="scorer">Official Scorer</option>
-              <option value="admin">Administrator</option>
-              <option value="viewer">Viewer</option>
-            </select>
-            <button
-              type="submit"
-              disabled={busy}
-              className="inline-flex w-full min-h-[42px] items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
-            >
-              <UserPlus className="h-4 w-4" />
-              Create User
-            </button>
-          </form>
+              <h3 className="font-display text-base font-semibold text-white">
+                Add CRICNEXA Account
+              </h3>
+              <input
+                type="text"
+                required
+                value={uName}
+                onChange={(e) => setUName(e.target.value)}
+                placeholder="Full Name"
+                className="w-full rounded-xl border border-white/10 bg-[#060B14] px-3.5 py-2.5 text-xs text-white"
+              />
+              <input
+                type="email"
+                required
+                value={uEmail}
+                onChange={(e) => setUEmail(e.target.value)}
+                placeholder="Email Address"
+                className="w-full rounded-xl border border-white/10 bg-[#060B14] px-3.5 py-2.5 text-xs text-white"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={uPassword}
+                onChange={(e) => setUPassword(e.target.value)}
+                placeholder="Password (6+ chars)"
+                className="w-full rounded-xl border border-white/10 bg-[#060B14] px-3.5 py-2.5 text-xs text-white"
+              />
+              <select
+                value={uRole}
+                onChange={(e) => setURole(e.target.value as UserRole)}
+                className="w-full rounded-xl border border-white/10 bg-[#060B14] px-3 py-2.5 text-xs text-white"
+              >
+                <option value="scorer">Official Scorer</option>
+                <option value="team_admin">Team Admin</option>
+                <option value="coach">Coach</option>
+                <option value="player">Player</option>
+                <option value="super_admin">Super Admin</option>
+              </select>
+              <button
+                type="submit"
+                disabled={busy}
+                className="inline-flex w-full min-h-[42px] items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+              >
+                <UserPlus className="h-4 w-4" />
+                Create User
+              </button>
+            </form>
+          ) : (
+            <div className="lg:col-span-4 rounded-2xl border border-white/[0.07] bg-[#0B1220] p-5 text-xs text-slate-400 h-fit">
+              Only Super Admins can create or remove user accounts.
+            </div>
+          )}
 
           <div className="lg:col-span-8 rounded-2xl border border-white/[0.07] bg-[#0B1220] overflow-hidden">
             <div className="border-b border-white/[0.06] px-5 py-3.5">
@@ -841,8 +924,8 @@ export function AdminView({
                   </div>
                   <div className="flex items-center gap-2">
                     <select
-                      value={u.role}
-                      disabled={u.id === currentUser.id}
+                      value={u.role === 'admin' ? 'super_admin' : u.role === 'viewer' ? 'player' : u.role}
+                      disabled={!isSuperAdmin || u.id === currentUser.id}
                       onChange={(e) =>
                         runMutation(async () => {
                           await apiRequest(`/api/admin/users/${u.id}`, {
@@ -857,11 +940,13 @@ export function AdminView({
                       }
                       className="rounded-lg border border-white/10 bg-[#060B14] px-2.5 py-1.5 text-xs text-white"
                     >
-                      <option value="admin">admin</option>
+                      <option value="super_admin">super_admin</option>
+                      <option value="team_admin">team_admin</option>
                       <option value="scorer">scorer</option>
-                      <option value="viewer">viewer</option>
+                      <option value="coach">coach</option>
+                      <option value="player">player</option>
                     </select>
-                    {u.id !== currentUser.id && (
+                    {isSuperAdmin && u.id !== currentUser.id && (
                       <button
                         type="button"
                         onClick={() =>

@@ -2,12 +2,15 @@ import { useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowLeftRight,
   CheckCircle2,
+  Edit3,
   Lock,
   Plus,
   RotateCcw,
   ShieldAlert,
+  WifiOff,
 } from 'lucide-react';
 import type {
+  Delivery,
   ExtraType,
   MatchFormat,
   PublicAppState,
@@ -16,6 +19,11 @@ import type {
 } from '../shared/types.ts';
 import { computeInningsSummary } from '../shared/cricketEngine.ts';
 import { apiRequest } from '../lib/api.ts';
+import {
+  enqueueOfflineMutation,
+  getOfflineQueue,
+  syncOfflineQueue,
+} from '../lib/offlineSync.ts';
 
 interface LiveScorerViewProps {
   state: PublicAppState;
@@ -54,14 +62,20 @@ export function LiveScorerView({
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [offlineCount, setOfflineCount] = useState(0);
 
-  // Extra mode toggles
   const [extraMode, setExtraMode] = useState<ExtraType>('none');
+  const [customCommentary, setCustomCommentary] = useState('');
   const [wicketModalOpen, setWicketModalOpen] = useState(false);
   const [wicketType, setWicketType] = useState<WicketType>('caught');
   const [dismissedId, setDismissedId] = useState('');
   const [fielderId, setFielderId] = useState('');
   const [nextBatterId, setNextBatterId] = useState('');
+
+  // Edit previous delivery modal
+  const [editingDelivery, setEditingDelivery] = useState<Delivery | null>(null);
+  const [editRuns, setEditRuns] = useState(0);
+  const [editComment, setEditComment] = useState('');
 
   // Create Match Drawer
   const [showNewMatch, setShowNewMatch] = useState(false);
@@ -74,8 +88,22 @@ export function LiveScorerView({
   const [newTossWinner, setNewTossWinner] = useState(state.teams[0]?.id ?? '');
   const [newTossDecision, setNewTossDecision] = useState<'bat' | 'bowl'>('bat');
 
+  useEffect(() => {
+    getOfflineQueue().then((q) => setOfflineCount(q.length));
+    const onOnline = async () => {
+      const res = await syncOfflineQueue();
+      setOfflineCount(res.remaining);
+      if (res.synced > 0) await onStateChanged();
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [onStateChanged]);
+
   const canScore =
-    currentUser?.role === 'admin' || currentUser?.role === 'scorer';
+    currentUser?.role === 'super_admin' ||
+    currentUser?.role === 'team_admin' ||
+    currentUser?.role === 'admin' ||
+    currentUser?.role === 'scorer';
 
   const currentInnings = match?.innings.find(
     (i) => i.inningsNumber === match.currentInnings,
@@ -124,32 +152,54 @@ export function LiveScorerView({
     if (!match || !currentInnings || !guardScorer()) return;
     setError(null);
     setBusy(true);
-    try {
-      let extraRuns = 0;
-      let actualBatRuns = runsOffBat;
-      if (extraMode === 'wide') {
-        extraRuns = state.settings.wideRuns + runsOffBat;
-        actualBatRuns = 0;
-      } else if (extraMode === 'no_ball') {
-        extraRuns = state.settings.noBallRuns;
-      } else if (extraMode === 'bye' || extraMode === 'leg_bye') {
-        extraRuns = runsOffBat;
-        actualBatRuns = 0;
-      }
 
+    let extraRuns = 0;
+    let actualBatRuns = runsOffBat;
+    if (extraMode === 'wide') {
+      extraRuns = state.settings.wideRuns + runsOffBat;
+      actualBatRuns = 0;
+    } else if (extraMode === 'no_ball') {
+      extraRuns = state.settings.noBallRuns;
+    } else if (extraMode === 'bye' || extraMode === 'leg_bye') {
+      extraRuns = runsOffBat;
+      actualBatRuns = 0;
+    }
+
+    const mutationId = `mut_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const payload = {
+      clientMutationId: mutationId,
+      runsOffBat: actualBatRuns,
+      extraType: extraMode,
+      extraRuns,
+      isWicket: false,
+      commentary: customCommentary.trim() || undefined,
+    };
+
+    try {
       await apiRequest(`/api/matches/${match.id}/deliveries`, {
         method: 'POST',
-        body: JSON.stringify({
-          runsOffBat: actualBatRuns,
-          extraType: extraMode,
-          extraRuns,
-          isWicket: false,
-        }),
+        body: JSON.stringify(payload),
       });
       setExtraMode('none');
+      setCustomCommentary('');
       await onStateChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to score delivery.');
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        await enqueueOfflineMutation({
+          id: mutationId,
+          url: `/api/matches/${match.id}/deliveries`,
+          method: 'POST',
+          body: payload,
+          label: `Score ${actualBatRuns} runs`,
+          createdAt: new Date().toISOString(),
+        });
+        const q = await getOfflineQueue();
+        setOfflineCount(q.length);
+        setExtraMode('none');
+        setCustomCommentary('');
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to score delivery.');
+      }
     } finally {
       setBusy(false);
     }
@@ -164,6 +214,7 @@ export function LiveScorerView({
       await apiRequest(`/api/matches/${match.id}/deliveries`, {
         method: 'POST',
         body: JSON.stringify({
+          clientMutationId: `mut_${Date.now()}`,
           runsOffBat: 0,
           extraType: extraMode === 'wide' ? 'wide' : 'none',
           extraRuns: extraMode === 'wide' ? state.settings.wideRuns : 0,
@@ -172,14 +223,41 @@ export function LiveScorerView({
           dismissedPlayerId: dismissedId || currentInnings.strikerId,
           fielderId: fielderId || undefined,
           nextBatterId,
+          commentary: customCommentary.trim() || undefined,
         }),
       });
       setWicketModalOpen(false);
       setExtraMode('none');
+      setCustomCommentary('');
       setNextBatterId('');
       await onStateChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to record wicket.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveEditedDelivery = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!match || !editingDelivery || !guardScorer()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiRequest(
+        `/api/matches/${match.id}/deliveries/${editingDelivery.id}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            runsOffBat: editRuns,
+            commentary: editComment,
+          }),
+        },
+      );
+      setEditingDelivery(null);
+      await onStateChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update delivery.');
     } finally {
       setBusy(false);
     }
@@ -276,7 +354,6 @@ export function LiveScorerView({
 
   return (
     <div className="space-y-6">
-      {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <select
@@ -291,6 +368,13 @@ export function LiveScorerView({
               </option>
             ))}
           </select>
+
+          {offlineCount > 0 && (
+            <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+              <WifiOff className="h-3.5 w-3.5" />
+              {offlineCount} queued offline
+            </span>
+          )}
 
           {!canScore && (
             <button
@@ -331,7 +415,6 @@ export function LiveScorerView({
         <div className="grid gap-6 lg:grid-cols-12">
           {/* Left: Live Scoreboard + Scoring Console */}
           <div className="lg:col-span-7 space-y-5">
-            {/* Live Score Banner */}
             <div className="rounded-2xl border border-white/[0.08] bg-[#0B1220] p-5">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-3 text-xs text-slate-400">
                 <span>
@@ -372,7 +455,7 @@ export function LiveScorerView({
                     </div>
                     {targetRuns !== null && runsRemaining !== null && (
                       <div className="text-emerald-400 font-semibold">
-                        Need {runsRemaining} off {ballsRemaining}b · RRR {reqRunRate}
+                        Target {targetRuns} · Need {runsRemaining} off {ballsRemaining}b · RRR {reqRunRate}
                       </div>
                     )}
                   </div>
@@ -397,10 +480,8 @@ export function LiveScorerView({
                 </div>
               )}
 
-              {/* Crease & Bowler Strip */}
               {currentInnings && innSummary && (
                 <div className="mt-5 grid gap-3 sm:grid-cols-3 border-t border-white/[0.06] pt-4">
-                  {/* Striker */}
                   <div className="rounded-xl bg-[#060B14] p-3 border border-emerald-500/25">
                     <div className="flex items-center justify-between text-[11px] text-emerald-400 mb-1">
                       <span>Striker *</span>
@@ -431,7 +512,6 @@ export function LiveScorerView({
                     </div>
                   </div>
 
-                  {/* Non-Striker */}
                   <div className="rounded-xl bg-[#060B14] p-3 border border-white/[0.06]">
                     <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
                       <span>Non-Striker</span>
@@ -462,7 +542,6 @@ export function LiveScorerView({
                     </div>
                   </div>
 
-                  {/* Current Bowler */}
                   <div className="rounded-xl bg-[#060B14] p-3 border border-white/[0.06]">
                     <div className="flex items-center justify-between text-[11px] text-sky-400 mb-1">
                       <span>Bowler</span>
@@ -493,7 +572,6 @@ export function LiveScorerView({
                 </div>
               )}
 
-              {/* Current Over Ball-by-Ball Strip */}
               {innSummary && (
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#060B14] px-3.5 py-2.5 border border-white/[0.05]">
                   <span className="text-xs text-slate-400">This Over</span>
@@ -523,7 +601,6 @@ export function LiveScorerView({
               )}
             </div>
 
-            {/* Scoring Console */}
             {match.status === 'live' && currentInnings && !currentInnings.isCompleted ? (
               <div className="rounded-2xl border border-white/[0.08] bg-[#0B1220] p-5 space-y-4">
                 <div className="flex items-center justify-between">
@@ -552,7 +629,6 @@ export function LiveScorerView({
                   </div>
                 </div>
 
-                {/* Extras Selector */}
                 <div className="grid grid-cols-5 gap-1.5 rounded-xl bg-[#060B14] p-1 border border-white/[0.06]">
                   {(
                     [
@@ -578,7 +654,6 @@ export function LiveScorerView({
                   ))}
                 </div>
 
-                {/* Run Buttons */}
                 <div className="grid grid-cols-4 gap-2.5 sm:grid-cols-8">
                   {[0, 1, 2, 3, 4, 5, 6].map((runs) => (
                     <button
@@ -592,7 +667,7 @@ export function LiveScorerView({
                           : 'border border-white/10 bg-[#10192B] text-white hover:border-emerald-500/40 hover:bg-[#162238]'
                       }`}
                     >
-                      {runs}
+                      {runs === 0 ? 'Dot' : runs}
                     </button>
                   ))}
                   <button
@@ -611,10 +686,18 @@ export function LiveScorerView({
                   </button>
                 </div>
 
+                <input
+                  type="text"
+                  value={customCommentary}
+                  onChange={(e) => setCustomCommentary(e.target.value)}
+                  placeholder="Optional custom commentary note for next delivery..."
+                  className="w-full rounded-xl border border-white/10 bg-[#060B14] px-3.5 py-2 text-xs text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+                />
+
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-3">
                   <span className="text-xs text-slate-400">
                     {extraMode === 'none'
-                      ? 'Tap runs (0-6) to record legal delivery.'
+                      ? 'Tap runs (Dot, 1-6) to record legal delivery.'
                       : `Extra active (${extraMode.replace('_', ' ')}): tap runs scored on this delivery.`}
                   </span>
                   <button
@@ -661,14 +744,14 @@ export function LiveScorerView({
             ) : null}
           </div>
 
-          {/* Right: Live Batting/Bowling Card & Recent Overs */}
+          {/* Right: Live Batting Card + Ball-by-Ball Commentary & Edit History */}
           <div className="lg:col-span-5 space-y-5">
-            {innSummary && (
+            {innSummary && currentInnings && (
               <>
                 <div className="rounded-2xl border border-white/[0.07] bg-[#0B1220] overflow-hidden">
                   <div className="border-b border-white/[0.06] px-4 py-3 flex items-center justify-between">
                     <h3 className="font-display text-sm font-semibold text-white">
-                      Live Batting & Bowling
+                      Live Batting Card
                     </h3>
                     <span className="font-mono text-xs text-slate-400 tabular-nums">
                       Extras: {innSummary.extras.total}
@@ -714,49 +797,120 @@ export function LiveScorerView({
                   </div>
                 </div>
 
+                {/* Ball-by-Ball Commentary & Edit History */}
                 <div className="rounded-2xl border border-white/[0.07] bg-[#0B1220] p-4 space-y-3">
-                  <h3 className="font-display text-sm font-semibold text-white">
-                    Over History
-                  </h3>
-                  {innSummary.overSummaries.length === 0 ? (
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-display text-sm font-semibold text-white">
+                      Ball-by-Ball Commentary
+                    </h3>
+                    <span className="text-[11px] text-slate-400">
+                      Click edit to correct history
+                    </span>
+                  </div>
+                  {innSummary.commentaryFeed.length === 0 ? (
                     <p className="text-xs text-slate-500">No balls bowled in this innings yet.</p>
                   ) : (
-                    <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                      {[...innSummary.overSummaries].reverse().map((ov) => (
-                        <div
-                          key={ov.overNumber}
-                          className="flex items-center justify-between gap-2 rounded-xl bg-[#060B14] px-3 py-2 border border-white/[0.04]"
-                        >
-                          <span className="font-mono text-xs text-slate-400 shrink-0 tabular-nums">
-                            Ov {ov.overNumber + 1}
-                          </span>
-                          <div className="flex flex-wrap gap-1">
-                            {ov.balls.map((b, i) => (
+                    <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                      {innSummary.commentaryFeed.map((c) => {
+                        const rawDel = currentInnings.deliveries.find((d) => d.id === c.id);
+                        return (
+                          <div
+                            key={c.id}
+                            className="flex items-start justify-between gap-2 rounded-xl bg-[#060B14] px-3 py-2.5 border border-white/[0.04]"
+                          >
+                            <div className="flex items-start gap-2.5 min-w-0">
                               <span
-                                key={i}
-                                className={`px-1.5 py-0.5 rounded text-[11px] font-mono tabular-nums ${
-                                  b.isWicket
-                                    ? 'bg-rose-500/20 text-rose-300'
-                                    : b.isBoundary
-                                      ? 'bg-emerald-500/20 text-emerald-300'
-                                      : 'bg-[#10192B] text-slate-300'
+                                className={`font-mono text-xs font-semibold tabular-nums shrink-0 ${
+                                  c.isWicket
+                                    ? 'text-rose-400'
+                                    : c.isBoundary
+                                      ? 'text-emerald-400'
+                                      : 'text-slate-400'
                                 }`}
                               >
-                                {b.label}
+                                {c.overLabel}
                               </span>
-                            ))}
+                              <p className="text-xs text-slate-200 leading-relaxed">
+                                {c.text}
+                              </p>
+                            </div>
+                            {canScore && rawDel && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingDelivery(rawDel);
+                                  setEditRuns(rawDel.runsOffBat);
+                                  setEditComment(rawDel.commentary ?? c.text);
+                                }}
+                                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-white/5 hover:text-emerald-400"
+                                aria-label="Edit delivery"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                           </div>
-                          <span className="font-mono text-xs font-semibold text-white shrink-0 tabular-nums">
-                            {ov.runs}r
-                          </span>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
               </>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Edit Delivery History Modal */}
+      {editingDelivery && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleSaveEditedDelivery}
+            className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0B1220] p-6 space-y-4"
+          >
+            <h3 className="font-display text-lg font-semibold text-white">
+              Edit Delivery Record
+            </h3>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">Runs Off Bat (0-6)</label>
+              <input
+                type="number"
+                min={0}
+                max={6}
+                value={editRuns}
+                onChange={(e) => setEditRuns(Number(e.target.value))}
+                className="w-full rounded-xl border border-white/10 bg-[#060B14] px-3 py-2.5 text-sm text-white font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-300 mb-1">Commentary</label>
+              <textarea
+                rows={3}
+                value={editComment}
+                onChange={(e) => setEditComment(e.target.value)}
+                className="w-full rounded-xl border border-white/10 bg-[#060B14] px-3 py-2 text-xs text-white"
+              />
+            </div>
+            <div className="flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setEditingDelivery(null)}
+                className="rounded-xl px-4 py-2 text-xs text-slate-400 hover:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded-xl bg-emerald-500 px-5 py-2 text-xs font-semibold text-slate-950"
+              >
+                Save Correction
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
