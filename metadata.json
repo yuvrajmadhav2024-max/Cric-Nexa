@@ -1,0 +1,6 @@
+{
+  "name": "CRICKET PRO – Performance & Records Manager",
+  "description": "Professional cricket performance tracking, ball-by-ball live match scoring, player career analytics, and tournament management platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
